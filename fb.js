@@ -45,15 +45,14 @@ else try {
     try {
       if (!u) { stop(); return emit({ state: 'out' }); }
       if (!u.emailVerified) return emit({ state: 'unverified', email: u.email });
-      const us = await F.getDoc(D('users', u.uid));
+      const [us, ss0] = await Promise.all([F.getDoc(D('users', u.uid)), F.getDoc(D('stores', u.uid))]);
       if (my !== seq) return;
       if (!us.exists()) {
         const p = JSON.parse(localStorage.getItem('wasel_pend_' + u.uid) || 'null');
         if (p) { await FB.initStore(p); return; }
         return emit({ state: 'nostore', name: u.displayName || '' });
       }
-      const ss = await F.getDoc(D('stores', u.uid));
-      if (my !== seq) return;
+      const ss = ss0;
       const ud = us.data();
       watch(u.uid);
       emit({ state: 'ready', user: { id: u.uid, email: u.email, name: ud.name, phone: ud.phone || '', role: 'owner', perms: [] }, store: storeJ(u.uid, ss.data()) });
@@ -120,6 +119,8 @@ else try {
     tx.update(sref, { pn: n }); tx.set(D('stores', sid, 'promises', String(n)), data);
     return promJ(sid, n, data);
   }));
+  FB.editCustomer = d => wrap(() => F.updateDoc(D('stores', uid(), 'customers', String(d.id)), { name: d.name, phone: d.phone || '', limit: d.limit || 0 }));
+  FB.archiveCustomer = id => wrap(() => F.updateDoc(D('stores', uid(), 'customers', String(id)), { active: false }));
   FB.donePromise = id => wrap(() => F.updateDoc(D('stores', uid(), 'promises', String(id)), { done: 1 }));
   FB.saveSettings = d => wrap(async () => {
     const sid = uid(), s = (await F.getDoc(D('stores', sid))).data();
