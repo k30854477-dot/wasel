@@ -127,11 +127,11 @@ else try {
     track(F.updateDoc(D('stores', uid()), upd));
     return upd;
   };
-  FB.saveProfile = async d => {
+  FB.deleteCustomer = async (id, promiseIds) => {
     const sid = uid(), b = F.writeBatch(db);
-    b.update(D('stores', sid), { name: d.store }); b.update(D('users', sid), { name: d.name });
+    (promiseIds || []).forEach(p => b.delete(D('stores', sid, 'promises', String(p))));
+    b.delete(D('stores', sid, 'customers', String(id)));
     track(b.commit());
-    A.updateProfile(auth.currentUser, { displayName: d.name }).catch(() => {});
   };
 } catch (e) {
   console.error(e); emit({ state: 'loaderr' });
