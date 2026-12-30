@@ -48,6 +48,24 @@ else try {
     unsub.push(F.onSnapshot(C('stores', sid, 'promises'), s => { st.promises = s.docs.map(d => promJ(sid, d.id, d.data())).sort((a, b) => a.id - b.id); push(); }, bad));
   };
 
+  // ----- customer account: the statements of the customer files it is linked to -----
+  const watchCustomer = uid => {
+    stop();
+    const st = {}, subs = {}, push = () => window.FB_onData && window.FB_onData({ portal: Object.values(st) });
+    unsub.push(F.onSnapshot(C('users', uid, 'links'), s => {
+      const keep = new Set();
+      s.docs.forEach(d => {
+        const l = d.data(); keep.add(d.id);
+        if (!subs[d.id]) subs[d.id] = F.onSnapshot(D('stores', l.sid, 'portal', String(l.cid)),
+          ps => { if (ps.exists()) st[d.id] = { ...ps.data(), sid: l.sid, lid: d.id }; else delete st[d.id]; push(); },
+          () => { delete st[d.id]; push(); });
+      });
+      Object.keys(subs).forEach(k => { if (!keep.has(k)) { subs[k](); delete subs[k]; delete st[k]; } });
+      push();
+    }, e => emit({ state: 'error', code: e && e.code })));
+    unsub.push(() => Object.values(subs).forEach(f => f()));
+  };
+
   // ----- auth state -> app state (a cached session restores with no network) -----
   let seq = 0;
   const resolve = async u => {
@@ -59,10 +77,15 @@ else try {
       if (my !== seq) return;
       if (!us.exists()) {
         const p = JSON.parse(localStorage.getItem('wasel_pend_' + u.uid) || 'null');
-        if (p) { await FB.initStore(p); return; }
+        if (p) { try { await FB.initStore(p); return; } catch (e) { return emit({ state: 'nostore', name: p.name || u.displayName || '', type: p.type || 'owner', error: e.message }); } }
         return emit({ state: 'nostore', name: u.displayName || '' });
       }
       const ud = us.data();
+      if (ud.role === 'customer') {                       // a customer account: no store, only linked statements
+        watchCustomer(u.uid);
+        return emit({ state: 'ready', user: { id: u.uid, email: u.email, name: ud.name, phone: ud.phone || '', role: 'customer', perms: [] }, store: null });
+      }
+      if (/^(71|73|77|78)[0-9]{7}$/.test(ud.phone || '')) F.getDoc(D('phones', ud.phone)).then(x => x.exists() || F.setDoc(D('phones', ud.phone), { uid: u.uid, createdAt: Date.now() })).catch(() => {});
       watch(u.uid);
       emit({ state: 'ready', user: { id: u.uid, email: u.email, name: ud.name, phone: ud.phone || '', role: 'owner', perms: [] }, store: storeJ(u.uid, ss.data()) });
     } catch (e) { emit({ state: 'error', code: e && (e.code || e.message) }); }
@@ -72,7 +95,7 @@ else try {
   // ----- account (needs the internet) -----
   FB.signUp = (email, pw, info) => wrap(async () => {
     const c = await A.createUserWithEmailAndPassword(auth, email, pw);
-    localStorage.setItem('wasel_pend_' + c.user.uid, JSON.stringify({ store: info.store, name: info.name, phone: info.phone }));
+    localStorage.setItem('wasel_pend_' + c.user.uid, JSON.stringify({ type: info.type || 'owner', store: info.store, name: info.name, phone: info.phone }));
     await A.updateProfile(c.user, { displayName: info.name });
     await A.sendEmailVerification(c.user);
   });
@@ -87,13 +110,34 @@ else try {
     return u.emailVerified;
   });
   FB.initStore = info => wrap(async () => {
-    const u = auth.currentUser, sid = u.uid, now = Date.now(), b = F.writeBatch(db);
-    b.set(D('users', sid), { storeId: sid, name: info.name, phone: info.phone, email: u.email, createdAt: now });
-    b.set(D('stores', sid), { ownerUid: sid, name: info.store, phone: info.phone, cur: 'YER', curs: ['YER'], cc: '967', tpl: '', dlim: 0, grace: 0, rn: 0, cn: 0, pn: 0, qr: token(), createdAt: now });
+    const u = auth.currentUser, sid = u.uid, now = Date.now(), cust = info.type === 'customer';
+    const ph = await F.getDoc(D('phones', info.phone));                         // one account per phone number
+    if (ph.exists() && ph.data().uid !== sid) throw new Error('phonedup');
+    const b = F.writeBatch(db);
+    if (cust) b.set(D('users', sid), { name: info.name, phone: info.phone, email: u.email, createdAt: now, role: 'customer' });
+    else {
+      b.set(D('users', sid), { storeId: sid, role: 'owner', name: info.name, phone: info.phone, email: u.email, createdAt: now });
+      b.set(D('stores', sid), { ownerUid: sid, name: info.store, phone: info.phone, cur: 'YER', curs: ['YER'], cc: '967', tpl: '', dlim: 0, grace: 0, rn: 0, cn: 0, pn: 0, qr: token(), createdAt: now });
+    }
+    if (!ph.exists()) b.set(D('phones', info.phone), { uid: sid, createdAt: now });
     await b.commit();
     localStorage.removeItem('wasel_pend_' + sid);
     await resolve(u);
   });
+  // customer account: link to a customer file with its code  (storeId.customerId.secret)
+  FB.linkAccount = async code => {
+    const m = String(code || '').trim().replace(/^wasel:/, '').match(/^([A-Za-z0-9]{2,40})\.(\d{1,17})\.([0-9a-f]{32})$/);
+    if (!m) throw new Error('linkbad');
+    const u = auth.currentUser, sid = m[1], cid = +m[2], ref = D('users', u.uid, 'links', sid + '_' + cid);
+    try {
+      if ((await F.getDoc(ref)).exists()) throw new Error('linkdup');
+      await F.setDoc(ref, { sid, cid, qr: m[3], createdAt: Date.now() });
+    } catch (e) {
+      if (e && e.message === 'linkdup') throw e;
+      throw new Error(e && e.code === 'permission-denied' ? 'linkbad' : (ERR[e && e.code] || 'server'));
+    }
+  };
+  FB.unlinkAccount = lid => wrap(() => F.deleteDoc(D('users', uid(), 'links', lid)));
 
   // ----- data (works offline: nothing here waits for the server) -----
   FB.addCustomer = async d => {
@@ -118,9 +162,10 @@ else try {
     track(F.setDoc(D('stores', sid, 'promises', String(id)), data));
     return promJ(sid, id, data);
   };
+  FB.syncPortal = async d => { track(F.setDoc(D('stores', uid(), 'portal', String(d.cid)), { cid: d.cid, name: d.name, store: d.store, bals: d.bals, entries: d.entries, updatedAt: Date.now() })); };
   FB.donePromise = async id => { track(F.updateDoc(D('stores', uid(), 'promises', String(id)), { done: 1 })); };
   FB.editCustomer = async d => { track(F.updateDoc(D('stores', uid(), 'customers', String(d.id)), { name: d.name, phone: d.phone || '', limit: d.limit || 0 })); };
-  FB.archiveCustomer = async id => { track(F.updateDoc(D('stores', uid(), 'customers', String(id)), { active: false })); };
+  FB.archiveCustomer = async id => { const sid = uid(), b = F.writeBatch(db); b.update(D('stores', sid, 'customers', String(id)), { active: false }); b.delete(D('stores', sid, 'portal', String(id))); track(b.commit()); };
   FB.saveSettings = async d => {
     const cs = String(d.curs || '').toUpperCase().split(/[^A-Z]+/).filter(x => x.length >= 2 && x.length <= 5);
     const upd = { dlim: d.dlim || 0, grace: d.grace || 0, curs: [...new Set([d.cur, ...cs])].slice(0, 8), cc: String(d.cc || '').replace(/\D/g, '') || '967', tpl: String(d.tpl || '').slice(0, 300) };
@@ -131,6 +176,7 @@ else try {
     const sid = uid(), b = F.writeBatch(db);
     (promiseIds || []).forEach(p => b.delete(D('stores', sid, 'promises', String(p))));
     b.delete(D('stores', sid, 'customers', String(id)));
+    b.delete(D('stores', sid, 'portal', String(id)));
     track(b.commit());
   };
 } catch (e) {
