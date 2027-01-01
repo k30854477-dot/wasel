@@ -1,7 +1,7 @@
 // WASEL service worker: the whole app (page, Firebase libraries, QR libraries, fonts) is cached so it starts with NO internet.
 // Same-origin files: serve from cache instantly, refresh in the background. Libraries on CDNs: cache first.
 // Firestore / Auth network calls are never touched here (Firestore keeps its own offline cache and upload queue).
-const V = 'wasel-v4';
+const V = 'wasel-v5';
 const SHELL = ['./', 'index.html', 'fb.js', 'firebase-config.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 const FIREBASE = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(x => 'https://www.gstatic.com/firebasejs/10.12.2/' + x);
 const CDN = ['https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js'];

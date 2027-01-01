@@ -81,6 +81,8 @@ else try {
         return emit({ state: 'nostore', name: u.displayName || '' });
       }
       const ud = us.data();
+      // accounts listed in the "admins" collection (created only from the Firebase console) may use many accounts on their device
+      F.getDoc(D('admins', u.uid)).then(x => x.exists() && window.FB_onMulti && window.FB_onMulti()).catch(() => {});
       if (ud.role === 'customer') {                       // a customer account: no store, only linked statements
         watchCustomer(u.uid);
         return emit({ state: 'ready', user: { id: u.uid, email: u.email, name: ud.name, phone: ud.phone || '', role: 'customer', perms: [] }, store: null });
